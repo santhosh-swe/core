@@ -3,65 +3,65 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Run OpenLane locally in one shot using Docker.
+Run the Openlane core stack locally in one go using Docker Compose.
 
 Usage:
-  scripts/run_openlane_local.sh --design <design_dir> [options]
+  scripts/run_openlane_local.sh [options]
 
 Options:
-  --design <path>        Path to the OpenLane design directory (required).
-  --config <path>        Path to a config.tcl or config.json (optional).
-  --tag <name>           Run tag name (default: local_run_<timestamp>).
-  --pdk-root <path>      PDK root directory (defaults to $PDK_ROOT).
-  --pdk <name>           PDK name (defaults to $PDK).
-  --image <name>         OpenLane Docker image (default: efabless/openlane:latest).
-  --pull                 Pull the Docker image before running.
-  --dry-run              Print the Docker command and exit without running it.
-  --help                 Show this message.
-
-Environment variables:
-  PDK_ROOT and PDK are required unless provided via --pdk-root/--pdk.
+  --config <path>         Path to the core config file (default: config/.config.yaml).
+  --config-template <path>
+                          Template config to copy when --config is missing
+                          (default: config/config-dev.example.yaml).
+  --published             Use the published API image instead of building locally.
+  --build                 Force a rebuild of local images before starting.
+  --no-check              Skip the /livez health check after startup.
+  --check-url <url>       Override the health check URL (default: http://localhost:17608/livez).
+  --check-timeout <secs>  Health check timeout in seconds (default: 60).
+  --dry-run               Print the docker compose command without running it.
+  --help                  Show this message.
 USAGE
 }
 
-DESIGN_DIR=""
-CONFIG_PATH=""
-TAG="local_run_$(date +%Y%m%d_%H%M%S)"
-PDK_ROOT_ARG=""
-PDK_ARG=""
-IMAGE="efabless/openlane:latest"
-PULL_IMAGE=false
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG_PATH="$REPO_ROOT/config/.config.yaml"
+CONFIG_TEMPLATE="$REPO_ROOT/config/config-dev.example.yaml"
+USE_PUBLISHED=false
+FORCE_BUILD=false
+CHECK_HEALTH=true
+CHECK_URL="http://localhost:17608/livez"
+CHECK_TIMEOUT=60
 DRY_RUN=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --design)
-      DESIGN_DIR="$2"
-      shift 2
-      ;;
     --config)
       CONFIG_PATH="$2"
       shift 2
       ;;
-    --tag)
-      TAG="$2"
+    --config-template)
+      CONFIG_TEMPLATE="$2"
       shift 2
       ;;
-    --pdk-root)
-      PDK_ROOT_ARG="$2"
-      shift 2
-      ;;
-    --pdk)
-      PDK_ARG="$2"
-      shift 2
-      ;;
-    --image)
-      IMAGE="$2"
-      shift 2
-      ;;
-    --pull)
-      PULL_IMAGE=true
+    --published)
+      USE_PUBLISHED=true
       shift
+      ;;
+    --build)
+      FORCE_BUILD=true
+      shift
+      ;;
+    --no-check)
+      CHECK_HEALTH=false
+      shift
+      ;;
+    --check-url)
+      CHECK_URL="$2"
+      shift 2
+      ;;
+    --check-timeout)
+      CHECK_TIMEOUT="$2"
+      shift 2
       ;;
     --dry-run)
       DRY_RUN=true
@@ -79,12 +79,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$DESIGN_DIR" ]]; then
-  echo "--design is required." >&2
-  usage
-  exit 1
-fi
-
 if [[ "$DRY_RUN" == false ]]; then
   if ! command -v docker >/dev/null 2>&1; then
     echo "Docker is required but was not found in PATH." >&2
@@ -92,68 +86,82 @@ if [[ "$DRY_RUN" == false ]]; then
   fi
 fi
 
-if [[ -n "$PDK_ROOT_ARG" ]]; then
-  export PDK_ROOT="$PDK_ROOT_ARG"
-fi
-
-if [[ -n "$PDK_ARG" ]]; then
-  export PDK="$PDK_ARG"
-fi
-
-if [[ -z "${PDK_ROOT:-}" || -z "${PDK:-}" ]]; then
-  echo "PDK_ROOT and PDK must be set (or provided via --pdk-root/--pdk)." >&2
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  DOCKER_COMPOSE=(docker compose)
+elif command -v docker-compose >/dev/null 2>&1; then
+  DOCKER_COMPOSE=(docker-compose)
+elif [[ "$DRY_RUN" == true ]]; then
+  DOCKER_COMPOSE=(docker compose)
+else
+  echo "Docker Compose is required but was not found." >&2
   exit 1
 fi
 
-if [[ ! -d "$PDK_ROOT" ]]; then
-  echo "PDK_ROOT does not exist: $PDK_ROOT" >&2
-  exit 1
+if [[ ! -f "$CONFIG_PATH" ]]; then
+  if [[ ! -f "$CONFIG_TEMPLATE" ]]; then
+    echo "Config template not found: $CONFIG_TEMPLATE" >&2
+    exit 1
+  fi
+  echo "Config file not found at $CONFIG_PATH. Copying from $CONFIG_TEMPLATE."
+  cp "$CONFIG_TEMPLATE" "$CONFIG_PATH"
 fi
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DESIGN_PATH="$DESIGN_DIR"
-
-if [[ ! -d "$DESIGN_PATH" ]]; then
-  echo "Design directory not found: $DESIGN_PATH" >&2
-  exit 1
-fi
-
-if [[ -n "$CONFIG_PATH" && ! -f "$CONFIG_PATH" ]]; then
-  echo "Config file not found: $CONFIG_PATH" >&2
-  exit 1
-fi
-
-if [[ "$PULL_IMAGE" == true ]]; then
-  docker pull "$IMAGE"
-fi
-
-DOCKER_ARGS=(
-  --rm
-  -v "$REPO_ROOT:/work"
-  -v "$PDK_ROOT:$PDK_ROOT"
-  -e PDK_ROOT
-  -e PDK
-  -w /work
+COMPOSE_FILES=(
+  "docker/docker-compose-redis.yml"
+  "docker/docker-compose-fga.yml"
+  "docker/docker-compose-riverboat.yml"
 )
 
-OPENLANE_CMD=(/openlane/flow.tcl -design "$DESIGN_PATH" -tag "$TAG")
-
-if [[ -n "$CONFIG_PATH" ]]; then
-  OPENLANE_CMD+=( -config "$CONFIG_PATH" )
+if [[ "$USE_PUBLISHED" == true ]]; then
+  COMPOSE_FILES+=("docker/docker-compose-published.yml")
+else
+  COMPOSE_FILES+=("docker/docker-compose.yml")
 fi
 
-echo "Running OpenLane with image: $IMAGE"
-echo "Design: $DESIGN_PATH"
-echo "Tag: $TAG"
+COMPOSE_ARGS=()
+for file in "${COMPOSE_FILES[@]}"; do
+  COMPOSE_ARGS+=( -f "$file" )
+done
+
+UP_ARGS=(up -d)
+if [[ "$FORCE_BUILD" == true && "$USE_PUBLISHED" == false ]]; then
+  UP_ARGS+=( --build )
+fi
 
 if [[ "$DRY_RUN" == true ]]; then
-  echo "Dry run enabled. Docker command:"
-  printf 'docker run'
-  printf ' %q' "${DOCKER_ARGS[@]}" "$IMAGE" "${OPENLANE_CMD[@]}"
+  echo "Dry run enabled. Docker Compose command:"
+  printf '%q ' "${DOCKER_COMPOSE[@]}" "${COMPOSE_ARGS[@]}" "${UP_ARGS[@]}"
   echo
   exit 0
 fi
 
-set -x
-# shellcheck disable=SC2068
-exec docker run ${DOCKER_ARGS[@]} "$IMAGE" "${OPENLANE_CMD[@]}"
+(
+  cd "$REPO_ROOT"
+  echo "Starting Openlane core stack..."
+  "${DOCKER_COMPOSE[@]}" "${COMPOSE_ARGS[@]}" "${UP_ARGS[@]}"
+)
+
+if [[ "$CHECK_HEALTH" == true ]]; then
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is required to run the health check." >&2
+    exit 1
+  fi
+
+  echo "Waiting for $CHECK_URL (timeout: ${CHECK_TIMEOUT}s)..."
+  start_time=$(date +%s)
+  while true; do
+    if curl --fail --silent "$CHECK_URL" >/dev/null; then
+      echo "Openlane is live at $CHECK_URL"
+      break
+    fi
+
+    now=$(date +%s)
+    elapsed=$((now - start_time))
+    if (( elapsed >= CHECK_TIMEOUT )); then
+      echo "Timed out waiting for $CHECK_URL" >&2
+      exit 1
+    fi
+
+    sleep 2
+  done
+fi

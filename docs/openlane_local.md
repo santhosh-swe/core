@@ -1,41 +1,52 @@
-# Running OpenLane locally (one-shot)
+# Running Openlane core locally (one-shot)
 
-This repo includes a helper script to run OpenLane locally in one go using Docker.
+This repo includes a helper script that brings up the Openlane core stack in one go
+using Docker Compose. It handles copying a default config if needed, starts the
+required services, and optionally verifies the `/livez` endpoint.
 
 ## Prerequisites
 
-- Docker installed and running
-- A valid OpenLane design directory (containing `config.tcl` or `config.json`)
-- An installed PDK (set `PDK_ROOT` and `PDK`)
+- Docker + Docker Compose
+- `curl` (for the default health check)
 
 ## Quick start
 
 ```bash
-export PDK_ROOT=/path/to/pdks
-export PDK=sky130A
-
-scripts/run_openlane_local.sh --design path/to/your/design
+scripts/run_openlane_local.sh
 ```
+
+By default, the script copies `config/config-dev.example.yaml` to
+`config/.config.yaml` if the file does not exist, then starts the compose stack
+and checks `http://localhost:17608/livez`.
 
 ## Options
 
 ```bash
-scripts/run_openlane_local.sh --design path/to/your/design \
-  --config path/to/your/design/config.tcl \
-  --tag my_run_tag \
-  --pdk-root /path/to/pdks \
-  --pdk sky130A \
-  --image efabless/openlane:latest \
-  --pull
+scripts/run_openlane_local.sh \
+  --config config/.config.yaml \
+  --config-template config/config-dev.example.yaml \
+  --build
 ```
 
-## Dry run
+### Use the published image
 
 ```bash
-scripts/run_openlane_local.sh --design path/to/your/design --dry-run
+scripts/run_openlane_local.sh --published
+```
+
+### Skip the health check
+
+```bash
+scripts/run_openlane_local.sh --no-check
+```
+
+### Dry run
+
+```bash
+scripts/run_openlane_local.sh --dry-run
 ```
 
 ## Notes
 
-- The script mounts the repository into the OpenLane container at `/work`.
-- Output will land in your design's `runs/` directory under the selected tag.
+- The script starts the same compose stack as `task docker:core` in `Taskfile.yaml`.
+- The API listens on `http://localhost:17608` by default.
